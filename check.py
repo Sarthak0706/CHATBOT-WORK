@@ -126,14 +126,14 @@ def chatbot_page():
         if "query" not in st.session_state:
             st.session_state["query"] = ""
 
-        query = st.text_input("🔍 Enter your test case query:", value=st.session_state["query"])
+        query = st.text_area("🔍 Enter your test case query:", value=st.session_state["query"], height=100)
         st.session_state["query"] = query  # keep synced
 
         # Clear chat button
         if st.button("Clear Chat"):
             st.session_state["query"] = ""
             # You can also clear results here if you store them in session state
-            st.experimental_rerun()
+            st.rerun()
 
         if query.strip():
             results = chatbot.find_top_matches(query, top_k=5)
