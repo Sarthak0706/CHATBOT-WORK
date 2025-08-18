@@ -28,11 +28,19 @@ div[data-testid="column"]:nth-child(2) div.stButton > button:first-child:hover {
     background-color: #cce5ff !important; /* Light blue */
     border: 1px solid #99ccff !important;
 }
+/* Style for last edited info */
+.last-edited {
+    font-size: 0.8em;
+    color: #666;
+    margin-top: -10px;
+    margin-bottom: 10px;
+}
 </style>
 """, unsafe_allow_html=True)
 
 # ----------------- CSV STORAGE -----------------
 USER_DB_FILE = "user_db.csv"
+EDITED_CASES_FILE = "edited_test_cases.csv"
 
 def load_user_db():
     if os.path.exists(USER_DB_FILE):
@@ -45,6 +53,35 @@ def save_user_db(user_db):
         [{"email": email, "password": hashed.decode()} for email, hashed in user_db.items()]
     )
     df.to_csv(USER_DB_FILE, index=False)
+
+def load_edited_cases():
+    if os.path.exists(EDITED_CASES_FILE):
+        return pd.read_csv(EDITED_CASES_FILE)
+    return pd.DataFrame(columns=["Title", "Steps to Follow", "Last Updated"])
+
+def save_edited_case(title, steps):
+    edited_cases = load_edited_cases()
+    
+    # Check if this title already exists
+    existing_index = edited_cases[edited_cases['Title'] == title].index
+    
+    # Prepare new data
+    new_data = {
+        "Title": title,
+        "Steps to Follow": steps,
+        "Last Updated": datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    }
+    
+    if not existing_index.empty:
+        # Update existing entry
+        edited_cases.loc[existing_index[0]] = new_data
+    else:
+        # Add new entry
+        edited_cases = pd.concat([edited_cases, pd.DataFrame([new_data])], ignore_index=True)
+    
+    # Save back to file
+    edited_cases.to_csv(EDITED_CASES_FILE, index=False)
+    return new_data["Last Updated"]
 
 # ----------------- INIT USER DB -----------------
 if "user_db" not in st.session_state:
@@ -61,6 +98,7 @@ class TestCaseChatbot:
         self.df['processed_title'] = self.df['Title'].apply(self._preprocess_text)
         self.vectorizer = TfidfVectorizer()
         self.title_vectors = self.vectorizer.fit_transform(self.df['processed_title'])
+        self.edited_cases = load_edited_cases()
 
     def _preprocess_text(self, text):
         if pd.isna(text):
@@ -78,13 +116,20 @@ class TestCaseChatbot:
         results = []
         for idx in top_indices:
             if similarities[idx] > 0:
+                title = self.df.iloc[idx]['Title']
                 steps = self.df.iloc[idx]['Steps to Follow']
                 if pd.isna(steps) or not str(steps).strip():
                     steps = "No steps to follow"
+                
+                # Check if this test case has been edited before
+                edited_case = self.edited_cases[self.edited_cases['Title'] == title]
+                last_updated = edited_case['Last Updated'].values[0] if not edited_case.empty else None
+                
                 results.append({
-                    "title": self.df.iloc[idx]['Title'],
+                    "title": title,
                     "steps": steps,
-                    "similarity": similarities[idx]
+                    "similarity": similarities[idx],
+                    "last_updated": last_updated
                 })
         return results
 
@@ -193,6 +238,10 @@ def chatbot_page():
                 best_match = results[0]
                 st.subheader(f"✅ Best Match: {best_match['title']}")
 
+                # Display last edited information if available
+                if best_match['last_updated']:
+                    st.markdown(f'<div class="last-edited">Last edited: {best_match["last_updated"]}</div>', unsafe_allow_html=True)
+
                 if not st.session_state["edit_mode"]:
                     st.markdown("**Steps to Follow:**")
                     steps_formatted = format_steps_multiline(best_match['steps'])
@@ -209,25 +258,17 @@ def chatbot_page():
                     col1, col2 = st.columns([1, 1])
                     with col1:
                         if st.button("Save Changes", key="save_changes"):
-                            safe_title = re.sub(r'[^\w\s-]', '', best_match['title']).strip().replace(" ", "_")
-                            save_path = f"{safe_title}.csv"
-
-                            new_data = pd.DataFrame([{
-                                "Title": best_match['title'],
-                                "Steps to Follow": edited_text,
-                                "Last Updated": datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-                            }])
-
-                            # Always overwrite with latest version
-                            new_data.to_csv(save_path, index=False)
-
+                            # Save to the single edited cases file
+                            last_updated = save_edited_case(best_match['title'], edited_text)
+                            
                             # Update in chatbot memory too
                             idx = chatbot.df[chatbot.df['Title'] == best_match['title']].index[0]
                             chatbot.df.at[idx, 'Steps to Follow'] = edited_text
                             best_match['steps'] = edited_text
+                            best_match['last_updated'] = last_updated
 
                             st.session_state["edit_mode"] = False
-                            st.success(f"Steps updated and saved to new file '{save_path}'!")
+                            st.success(f"Steps updated and saved to '{EDITED_CASES_FILE}'!")
                             st.rerun()
 
                     with col2:
@@ -240,6 +281,11 @@ def chatbot_page():
                     option = st.selectbox("📌 View Other Relevant Matches", [r['title'] for r in results[1:]])
                     match = next(r for r in results[1:] if r['title'] == option)
                     st.markdown(f"**{match['title']}** ({match['similarity']*100:.1f}% match)")
+                    
+                    # Display last edited information for other matches if available
+                    if match['last_updated']:
+                        st.markdown(f'<div class="last-edited">Last edited: {match["last_updated"]}</div>', unsafe_allow_html=True)
+                    
                     st.text(format_steps_multiline(match['steps']))
             else:
                 st.warning("No similar test cases found.")
