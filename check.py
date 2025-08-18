@@ -6,6 +6,30 @@ from sklearn.metrics.pairwise import cosine_similarity
 import re
 import bcrypt
 import os
+from datetime import datetime
+
+# ----------------- CSS STYLING -----------------
+st.markdown("""
+<style>
+/* Style for Login and Register buttons */
+div.stButton > button:first-child {
+    background-color: white !important;
+    color: black !important;
+    border: 1px solid #ccc !important;
+    transition: all 0.3s ease;
+}
+div.stButton > button:first-child:hover {
+    background-color: #ffccd5 !important; /* Light pink */
+    color: black !important;
+    border: 1px solid #ff99aa !important;
+}
+/* Register button hover can be light blue */
+div[data-testid="column"]:nth-child(2) div.stButton > button:first-child:hover {
+    background-color: #cce5ff !important; /* Light blue */
+    border: 1px solid #99ccff !important;
+}
+</style>
+""", unsafe_allow_html=True)
 
 # ----------------- CSV STORAGE -----------------
 USER_DB_FILE = "user_db.csv"
@@ -25,6 +49,10 @@ def save_user_db(user_db):
 # ----------------- INIT USER DB -----------------
 if "user_db" not in st.session_state:
     st.session_state["user_db"] = load_user_db()
+if "show_login" not in st.session_state:
+    st.session_state["show_login"] = False
+if "show_register" not in st.session_state:
+    st.session_state["show_register"] = False
 
 # ----------------- CHATBOT CLASS -----------------
 class TestCaseChatbot:
@@ -62,48 +90,68 @@ class TestCaseChatbot:
 
 # ----------------- HELPER -----------------
 def format_steps_multiline(steps_text: str) -> str:
-    text = re.sub(r'\s+', ' ', steps_text.strip())
-    text = re.sub(r'(?<=\d)\.\s+', '. ', text)
-    text = re.sub(r'(\d+\.\s+)', r'\n\1', text)
-    text = re.sub(r'(\s?[-•]\s+)', r'\n\1', text)
-    lines = [line.strip() for line in text.strip().split("\n") if line.strip()]
-    return "\n".join(lines)
+    text = re.sub(r'\s+', ' ', str(steps_text).strip())
+    potential_steps = re.split(r'(?:\d+\s*[\.\-]\s*|[-•]\s*)', text)
+    potential_steps = [s.strip() for s in potential_steps if s.strip()]
+    numbered_steps = [f"{i+1}. {step}" for i, step in enumerate(potential_steps)]
+    return "\n".join(numbered_steps)
 
 # ----------------- LOGIN & REGISTER -----------------
-def login_page():
+def login_register_page():
     st.title("🔐 Login / Register")
-    choice = st.radio("Choose action", ["Login", "Register"])
+    st.write("\n")
+    
+    col1, col2 = st.columns([1,1])
+    with col1:
+        if st.button("Login", key="login_btn"):
+            st.session_state["show_login"] = True
+            st.session_state["show_register"] = False
+    with col2:
+        if st.button("Register", key="register_btn"):
+            st.session_state["show_register"] = True
+            st.session_state["show_login"] = False
 
-    email = st.text_input("Email")
-    password = st.text_input("Password", type="password")
-    submit_btn = st.button(choice)
+    if st.session_state["show_login"]:
+        show_login_form()
+    elif st.session_state["show_register"]:
+        show_register_form()
 
-    if submit_btn:
+def show_login_form():
+    st.subheader("Login")
+    email = st.text_input("Email", key="login_email")
+    password = st.text_input("Password", type="password", key="login_password")
+    if st.button("Submit Login", key="submit_login"):
         if not email.strip() or not password.strip():
             st.error("Please enter both email and password.")
             return
-
-        if choice == "Register":
-            if email in st.session_state["user_db"]:
-                st.error("Email already registered.")
+        if email in st.session_state["user_db"]:
+            stored_hash = st.session_state["user_db"][email]
+            if bcrypt.checkpw(password.encode(), stored_hash):
+                st.session_state["logged_in"] = True
+                st.session_state["email"] = email
+                st.success("Login successful!")
+                st.rerun()
             else:
-                hashed_pw = bcrypt.hashpw(password.encode(), bcrypt.gensalt())
-                st.session_state["user_db"][email] = hashed_pw
-                save_user_db(st.session_state["user_db"])  # Save to CSV
-                st.success("Registration successful! You can now log in.")
+                st.error("Invalid password.")
+        else:
+            st.error("Email not registered.")
 
-        elif choice == "Login":
-            if email in st.session_state["user_db"]:
-                stored_hash = st.session_state["user_db"][email]
-                if bcrypt.checkpw(password.encode(), stored_hash):
-                    st.session_state["logged_in"] = True
-                    st.session_state["email"] = email
-                    st.success("Login successful!")
-                    st.rerun()
-                else:
-                    st.error("Invalid password.")
-            else:
-                st.error("Email not registered.")
+def show_register_form():
+    st.subheader("Register")
+    email = st.text_input("Email", key="reg_email")
+    password = st.text_input("Password", type="password", key="reg_password")
+    if st.button("Submit Registration", key="submit_reg"):
+        if not email.strip() or not password.strip():
+            st.error("Please enter both email and password.")
+            return
+        if email in st.session_state["user_db"]:
+            st.error("Email already registered.")
+        else:
+            hashed_pw = bcrypt.hashpw(password.encode(), bcrypt.gensalt())
+            st.session_state["user_db"][email] = hashed_pw
+            save_user_db(st.session_state["user_db"])
+            st.success("Registration successful! You can now log in.")
+            st.session_state["show_register"] = False
 
 # ----------------- CHATBOT PAGE -----------------
 def chatbot_page():
@@ -122,17 +170,20 @@ def chatbot_page():
 
         chatbot = TestCaseChatbot(df)
 
-        # Initialize query state
         if "query" not in st.session_state:
             st.session_state["query"] = ""
+        if "edit_mode" not in st.session_state:
+            st.session_state["edit_mode"] = False
+        if "edited_steps" not in st.session_state:
+            st.session_state["edited_steps"] = ""
 
         query = st.text_area("🔍 Enter your test case query:", value=st.session_state["query"], height=100)
-        st.session_state["query"] = query  # keep synced
+        st.session_state["query"] = query
 
-        # Clear chat button
-        if st.button("Clear Chat"):
+        if st.button("Clear Chat", key="clear_chat"):
             st.session_state["query"] = ""
-            # You can also clear results here if you store them in session state
+            st.session_state["edit_mode"] = False
+            st.session_state["edited_steps"] = ""
             st.rerun()
 
         if query.strip():
@@ -141,13 +192,52 @@ def chatbot_page():
             if results:
                 best_match = results[0]
                 st.subheader(f"✅ Best Match: {best_match['title']}")
-                st.markdown("**Steps to Follow:**")
-                steps_formatted = format_steps_multiline(best_match['steps'])
-                st.text(steps_formatted)
+
+                if not st.session_state["edit_mode"]:
+                    st.markdown("**Steps to Follow:**")
+                    steps_formatted = format_steps_multiline(best_match['steps'])
+                    st.text(steps_formatted)
+
+                    if st.button("Edit Steps", key="edit_steps"):
+                        st.session_state["edit_mode"] = True
+                        st.session_state["edited_steps"] = best_match['steps']
+                        st.rerun()
+                else:
+                    edited_text = st.text_area("Edit Steps:", value=st.session_state["edited_steps"], height=200)
+                    st.session_state["edited_steps"] = edited_text
+
+                    col1, col2 = st.columns([1, 1])
+                    with col1:
+                        if st.button("Save Changes", key="save_changes"):
+                            safe_title = re.sub(r'[^\w\s-]', '', best_match['title']).strip().replace(" ", "_")
+                            save_path = f"{safe_title}.csv"
+
+                            new_data = pd.DataFrame([{
+                                "Title": best_match['title'],
+                                "Steps to Follow": edited_text,
+                                "Last Updated": datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                            }])
+
+                            # Always overwrite with latest version
+                            new_data.to_csv(save_path, index=False)
+
+                            # Update in chatbot memory too
+                            idx = chatbot.df[chatbot.df['Title'] == best_match['title']].index[0]
+                            chatbot.df.at[idx, 'Steps to Follow'] = edited_text
+                            best_match['steps'] = edited_text
+
+                            st.session_state["edit_mode"] = False
+                            st.success(f"Steps updated and saved to new file '{save_path}'!")
+                            st.rerun()
+
+                    with col2:
+                        if st.button("Cancel", key="cancel_edit"):
+                            st.session_state["edit_mode"] = False
+                            st.session_state["edited_steps"] = ""
+                            st.rerun()
 
                 if len(results) > 1:
-                    option = st.selectbox("📌 View Other Relevant Matches", 
-                                          [r['title'] for r in results[1:]])
+                    option = st.selectbox("📌 View Other Relevant Matches", [r['title'] for r in results[1:]])
                     match = next(r for r in results[1:] if r['title'] == option)
                     st.markdown(f"**{match['title']}** ({match['similarity']*100:.1f}% match)")
                     st.text(format_steps_multiline(match['steps']))
@@ -156,7 +246,6 @@ def chatbot_page():
     else:
         st.info("Please upload a CSV file to get started.")
 
-
 # ----------------- APP FLOW -----------------
 if "logged_in" not in st.session_state:
     st.session_state["logged_in"] = False
@@ -164,4 +253,4 @@ if "logged_in" not in st.session_state:
 if st.session_state["logged_in"]:
     chatbot_page()
 else:
-    login_page()
+    login_register_page()
